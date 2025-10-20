@@ -1,31 +1,35 @@
 let circles = []; // 儲存圓的資料 (氣球)
 let moveScale = 0.45; // 全域移動速度縮放
 let explosions = []; // 存放正在發生的爆破效果
-let lastExplosionTime = 0;
-let explosionInterval = 1000; // 毫秒，每隔 1 秒啟動一個爆破
 
 // 背景顏色
 let bgColor = [255, 204, 213];
 let macaronColors = [
-  [255, 173, 173], 
-  [255, 214, 165], 
-  [253, 255, 182], 
-  [202, 255, 191], 
-  [155, 246, 255], 
-  [160, 196, 255], 
-  [189, 178, 255], 
-  [255, 198, 255], 
-  [255, 255, 252] 
+  [255, 173, 173], // FFADAD (目標得分顏色)
+  [255, 214, 165], // FFD6A5
+  [253, 255, 182], // FDFFB6
+  [202, 255, 191], // CAFFBF
+  [155, 246, 255], // 9BF6FF
+  [160, 196, 255], // A0C4FF
+  [189, 178, 255], // BDB2FF
+  [255, 198, 255], // FFC6FF
+  [255, 255, 252] // FFFFFC
 ];
 
-// --- 聲音與啟動相關變數 ---
+// --- 聲音與遊戲狀態變數 ---
 let popSound;
 let isStarted = false; // 追蹤程式是否已啟動（點擊過畫面）
+let score = 0;
+let gameTime = 30; // 遊戲總時長 (秒)
+let timeLeft;      // 剩餘時間
+let gameIsOver = false;
+let targetColorIndex = 0; // 目標得分顏色索引 (macaronColors[0])
+const CORRECT_POINTS = 10;
+const WRONG_POINTS = -5;
 
 
 // --- 1. 預先載入音效 ---
 function preload() {
-  // 請確認你的音效檔名是 pop.mp3
   popSound = loadSound('pop.mp3'); 
 }
 
@@ -36,19 +40,11 @@ function setup() {
   background('#ffccd5'); 
   noStroke();
 
+  timeLeft = gameTime; // 初始化剩餘時間
+
   // 產生 100 個氣球圓
   for (let i = 0; i < 100; i++) {
-    let r = random(30, 120);
-    let speed = map(r, 30, 120, 3, 0.5);
-    let colorIdx = floor(random(macaronColors.length));
-    circles.push({
-      x: random(width),
-      y: random(height),
-      r: r,
-      alpha: random(50, 255),
-      speed: speed,
-      color: macaronColors[colorIdx]
-    });
+    spawnNewCircle();
   }
 }
 
@@ -58,25 +54,31 @@ function draw() {
   // 尚未啟動時，顯示啟動提示畫面
   if (!isStarted) {
     displayStartScreen();
-    return; // 尚未啟動，不執行後續動畫邏輯
+    return;
+  }
+  
+  // 遊戲結束時，顯示結束畫面
+  if (gameIsOver) {
+    displayGameOver();
+    return;
+  }
+
+  // 更新倒數計時
+  timeLeft -= deltaTime / 1000;
+  if (timeLeft <= 0) {
+    timeLeft = 0;
+    gameIsOver = true;
   }
   
   // 程式已啟動，開始繪製動畫
-  background('#ffccd5'); // 每次重畫背景
+  background('#ffccd5'); 
   noStroke();
 
-  // --- 處理爆破生成（每隔 explosionInterval 毫秒產生一個）
-  let now = millis();
-  if (now - lastExplosionTime > explosionInterval) {
-    spawnExplosion();
-    lastExplosionTime = now;
-  }
-
-  // --- 更新並畫出所有爆破效果
+  // --- 更新並畫出所有爆破效果 (僅處理視覺效果)
   for (let i = explosions.length - 1; i >= 0; i--) {
     let e = explosions[i];
     e.age += deltaTime;
-    let life = constrain(e.age / e.duration, 0, 1); // 0 -> 1
+    let life = constrain(e.age / e.duration, 0, 1); 
 
     push();
     translate(e.x, e.y);
@@ -105,7 +107,7 @@ function draw() {
     ellipse(c.x, c.y, c.r, c.r);
 
     // 氣球上的反光方塊
-    let R = c.r / 2; // 半徑
+    let R = c.r / 2; 
     let side = R * 0.35;
     let halfDiag = side * Math.SQRT2 / 2;
     let d = R - halfDiag - 2;
@@ -120,129 +122,174 @@ function draw() {
     fill(255, 255, 255, whiteAlpha);
     rect(sx, sy, side, side, corner);
 
-    // 移動與重置位置
-    c.y = c.y - c.speed * moveScale; // 往上移動
-
-    // 如果超出上方邊界，從下方重新出現
+    // 移動與重置位置 (當氣球飄出畫面時，重新在下方生成)
+    c.y = c.y - c.speed * moveScale; 
     if (c.y < -c.r / 2) {
       c.y = height + c.r / 2;
+      c.x = random(width); // 隨機 X 位置
     }
   }
 
-  // --- 繪製左上角文字
-  // 1. 設定文字樣式
-  textSize(15);
-  fill('#4B0082'); // 靛色 (Indigo)
-  
-  // 2. 設定文字對齊
-  textAlign(LEFT, TOP);
-  
-  // 3. 繪製文字
-  text('30670', 10, 10);
+  // --- 顯示成績、時間和左上角文字 ---
+  displayGameInfo();
 }
 
 
-// --- 4. 輔助函式：處理點擊啟動音效 ---
+// --- 4. 點擊事件處理 (遊戲核心邏輯) ---
 function mousePressed() {
-  // 如果尚未啟動，則在第一次點擊時啟動音效
+  if (gameIsOver) return; // 遊戲結束不處理點擊
+
+  // 第一次點擊：啟動遊戲
   if (!isStarted) {
-    // 啟動瀏覽器音訊環境
     userStartAudio(); 
     isStarted = true;
+    return;
+  }
+  
+  // 檢查是否點到氣球
+  for (let i = circles.length - 1; i >= 0; i--) {
+    let c = circles[i];
+    let d = dist(mouseX, mouseY, c.x, c.y);
+
+    if (d < c.r / 2) {
+      // 1. 執行計分
+      let isTarget = (c.color[0] === macaronColors[targetColorIndex][0] && 
+                      c.color[1] === macaronColors[targetColorIndex][1] && 
+                      c.color[2] === macaronColors[targetColorIndex][2]);
+
+      let points = isTarget ? CORRECT_POINTS : WRONG_POINTS;
+      score += points;
+
+      // 2. 顯示得分浮動文字 (可選：讓得分文字短暫顯示)
+      console.log(`獲得 ${points} 分。目前得分: ${score}`);
+
+      // 3. 產生爆破效果和音效
+      triggerExplosionAt(c.x, c.y, c.color);
+      if (popSound.isLoaded()) {
+        popSound.play();
+      }
+
+      // 4. 移除被點擊的氣球，並在底部生成一顆新的
+      circles.splice(i, 1);
+      spawnNewCircle();
+      
+      return; // 一次點擊只處理一顆氣球
+    }
   }
 }
+
+// --- 5. 輔助函式 ---
+
+// 產生新的氣球 (用於初始化和被點擊後的重生)
+function spawnNewCircle() {
+  let r = random(30, 120);
+  let speed = map(r, 30, 120, 3, 0.5);
+  let colorIdx = floor(random(macaronColors.length));
+  circles.push({
+    x: random(width),
+    y: height + r / 2 + random(0, 100), // 從螢幕外生成
+    r: r,
+    alpha: random(50, 255),
+    speed: speed,
+    color: macaronColors[colorIdx]
+  });
+}
+
+// 產生爆破視覺效果 (在點擊位置)
+function triggerExplosionAt(x, y, color) {
+  let ex = {
+    x: x,
+    y: y,
+    age: 0,
+    duration: 500, // 較快的爆破時間
+    maxRadius: random(40, 60), 
+    particles: []
+  };
+
+  let particleCount = 12;
+  let ringRadius = ex.maxRadius * 0.6;
+  for (let i = 0; i < particleCount; i++) {
+    let angle = (TWO_PI / particleCount) * i + random(-0.1, 0.1);
+    ex.particles.push({
+      angle: angle,
+      radius: ringRadius + random(-4, 4),
+      size: random(5, 10),
+      alpha: random(180, 255),
+      ox: random(-3, 3),
+      oy: random(-3, 3),
+      color: color // 使用氣球顏色
+    });
+  }
+  explosions.push(ex);
+}
+
+
+// 顯示遊戲資訊：分數、時間、左上角文字
+function displayGameInfo() {
+  
+  // 1. 左上角固定文字 (30670)
+  textSize(15);
+  fill('#4B0082'); // 靛色
+  textAlign(LEFT, TOP);
+  text('30670', 10, 10);
+  
+  // 2. 右上角得分
+  textSize(24);
+  textAlign(RIGHT, TOP);
+  fill(0); // 黑色
+  text(`得分: ${score}`, width - 10, 10);
+  
+  // 3. 中間目標色提示 (閃爍)
+  let targetColor = macaronColors[targetColorIndex];
+  let flickerAlpha = map(sin(frameCount * 0.1), -1, 1, 150, 255);
+  fill(targetColor[0], targetColor[1], targetColor[2], flickerAlpha);
+  textSize(24);
+  textAlign(CENTER, TOP);
+  text('目標色', width / 2, 10);
+  
+  // 4. 下方倒數時間
+  textSize(32);
+  fill(255, 0, 0); // 紅色
+  textAlign(CENTER, BOTTOM);
+  text(`時間: ${ceil(timeLeft)}`, width / 2, height - 10);
+}
+
 
 // 顯示啟動畫面
 function displayStartScreen() {
   background('#ffccd5'); 
   fill(0);
   textAlign(CENTER, CENTER);
+  
+  textSize(40);
+  text('氣球點擊遊戲', width / 2, height / 2 - 100);
+
   textSize(32);
-  // 閃爍效果
   if (sin(frameCount * 0.1) > 0) {
     text('點擊畫面開始遊戲', width / 2, height / 2);
   }
-  textSize(16);
+  
+  textSize(18);
   fill(100);
-  text('（啟用音效）', width / 2, height / 2 + 50);
+  text(`目標: 點擊閃爍的目標色氣球 (+${CORRECT_POINTS})`, width / 2, height / 2 + 50);
+  text(`點錯會扣分 (-${-WRONG_POINTS})`, width / 2, height / 2 + 80);
 }
 
 
-// --- 5. 輔助函式：產生爆破效果與音效 ---
-function spawnExplosion() {
-  // 爆破時播放音效
-  if (popSound.isLoaded()) { 
-    // popSound.rate(random(0.9, 1.1)); // 可選：加入隨機播放速度讓音效更生動
-    popSound.play();
-  }
+// 顯示遊戲結束畫面
+function displayGameOver() {
+  // 半透明白幕
+  background(255, 255, 255, 200); 
+  textAlign(CENTER, CENTER);
+  fill(0);
   
-  let ex = {
-    x: random(width * 0.1, width * 0.9),
-    y: random(height * 0.1, height * 0.9),
-    age: 0,
-    duration: 1000, 
-    maxRadius: random(40, 120),
-    particles: []
-  };
+  textSize(60);
+  text('時間到！', width / 2, height / 2 - 80);
+  
+  textSize(48);
+  text(`最終得分: ${score}`, width / 2, height / 2);
 
-  // 嘗試從 macaronColors 中選一對相鄰且與背景有足夠對比的顏色 (邏輯保持不變)
-  function colorDistSq(a, b) {
-    return (a[0]-b[0])*(a[0]-b[0]) + (a[1]-b[1])*(a[1]-b[1]) + (a[2]-b[2])*(a[2]-b[2]);
-  }
-  const MIN_DIST_SQ = 5000; 
-  let baseIdx = floor(random(macaronColors.length));
-  let secondIdx = (baseIdx + (random() < 0.5 ? 1 : -1) + macaronColors.length) % macaronColors.length;
-  let attempts = 0;
-  while (attempts < macaronColors.length) {
-    let c1 = macaronColors[baseIdx];
-    let c2 = macaronColors[secondIdx];
-    if (colorDistSq(c1, bgColor) >= MIN_DIST_SQ || colorDistSq(c2, bgColor) >= MIN_DIST_SQ) {
-      break; 
-    }
-    baseIdx = (baseIdx + 1) % macaronColors.length;
-    secondIdx = (baseIdx + 1) % macaronColors.length;
-    attempts++;
-  }
-
-  let useFallback = (colorDistSq(macaronColors[baseIdx], bgColor) < MIN_DIST_SQ && colorDistSq(macaronColors[secondIdx], bgColor) < MIN_DIST_SQ);
-  let fallback1 = [255 - bgColor[0], 255 - bgColor[1], 255 - bgColor[2]];
-  let fallback2 = [
-    min(255, fallback1[0] + 30),
-    min(255, fallback1[1] + 30),
-    min(255, fallback1[2] + 30)
-  ];
-
-  // 產生粒子
-  let particleCount = floor(random(10, 18));
-  let ringRadius = ex.maxRadius * 0.6;
-  for (let i = 0; i < particleCount; i++) {
-    let angle = (TWO_PI / particleCount) * i + random(-0.1, 0.1);
-    let chosenColor;
-    if (useFallback) {
-      chosenColor = random() < 0.5 ? fallback1 : fallback2;
-    } else {
-      chosenColor = random() < 0.5 ? macaronColors[baseIdx] : macaronColors[secondIdx];
-    }
-    ex.particles.push({
-      angle: angle,
-      radius: ringRadius + random(-6, 6),
-      size: random(6, 12),
-      alpha: random(160, 230),
-      ox: random(-4, 4),
-      oy: random(-4, 4),
-      color: chosenColor
-    });
-  }
-
-  explosions.push(ex);
-
-  // 被爆破影響的圓重置位置
-  let respawnCount = floor(random(2, 6));
-  for (let i = 0; i < respawnCount; i++) {
-    let idx = floor(random(circles.length));
-    circles[idx].x = ex.x + random(-ex.maxRadius, ex.maxRadius);
-    circles[idx].y = height + circles[idx].r / 2 + random(0, 60);
-    circles[idx].speed = map(circles[idx].r, 30, 120, 2.5, 0.4);
-    circles[idx].alpha = random(120, 255);
-  }
+  textSize(24);
+  fill(100);
+  text('重新整理頁面開始新遊戲', width / 2, height / 2 + 80);
 }
